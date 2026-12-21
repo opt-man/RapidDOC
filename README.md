@@ -5,7 +5,7 @@ RapidDOC provides Riccati-preconditioned implicit differentiation for optimal-co
 The repository contains the native solver, Python binding, FATROP cache integration, learning experiments, and vehicle deployment code. Install the Python distribution as `rapiddoc` and import it as `rapidoc`.
 
 **Riccati-Preconditioned Implicit Differentiation for Differentiable Optimal Control under Operator Mismatch**<br>
-Xiangda Zhu, Yuankun Chen, Zifei Nie*, and Yi Chang*
+Xiangda Zhu, Yuankun Chen, Zifei Nie*, and Yi Chang*<br>
 *Corresponding authors. Contact: [zifei_nie@jlu.edu.cn](mailto:zifei_nie@jlu.edu.cn).
 
 [Installation](#installation) · [Usage](#usage-examples) · [Experiments](#experiment-reproduction) · [Parameters](#solver-parameters) · [Video](https://youtu.be/b53gcrjdS7c)
@@ -206,9 +206,9 @@ Experiments and recorded outputs are organized under `experiments/`. Run the fol
 | Fig. 1: method overview | Method summary above | [Original framework figure](assets/figures/fig1_framework.png) |
 | Fig. 2: factor-reuse ablation | [experiment.py](experiments/exp1_factor_reuse_ablation/experiment.py), [plot.py](experiments/exp1_factor_reuse_ablation/plot.py) | [Summary CSV](experiments/exp1_factor_reuse_ablation/results/gmres_real_ocp_ablation_summary.csv) |
 | Fig. 3: open-loop learning | [imitation_learning.py](experiments/exp2_ocp_imitation/imitation_learning.py), `run` / `plot` | [Learning curves](experiments/exp2_ocp_imitation/figures/fig3_open_loop_imitation_learning.pdf) |
-| Fig. 4 and Table I: closed-loop learning | Same script, `closed-loop` / `plot-closed-loop` | [Closed-loop curves](experiments/exp2_ocp_imitation/figures/fig4_closed_loop_imitation_learning.pdf), [revised times](experiments/exp2_ocp_imitation/results/single_adjoint/timing.csv) |
+| Fig. 4 and Table I: closed-loop learning | Same script, `closed-loop` / `plot-closed-loop` | [Closed-loop curves](experiments/exp2_ocp_imitation/figures/fig4_closed_loop_imitation_learning.pdf), [records](experiments/exp2_ocp_imitation/results/closed_loop), [timing](experiments/exp2_ocp_imitation/results/single_adjoint/timing.csv) |
 | Fig. 5: vehicle learning | [Training sources](experiments/exp3_vehicle/training), [plot_learning.py](experiments/exp3_vehicle/plot_learning.py) | [Selection and RMSE metadata](experiments/exp3_vehicle/results/figure8_learning_metadata.json) |
-| Fig. 6: physical vehicle runs | [ROS1 controller](experiments/exp3_vehicle/ros), [experiment guide](experiments/exp3_vehicle/README.md) | [Recorded runs](experiments/exp3_vehicle/data), [video](https://youtu.be/b53gcrjdS7c) |
+| Fig. 6 and Table II: physical vehicle runs | [ROS1 controller](experiments/exp3_vehicle/ros), [experiment guide](experiments/exp3_vehicle/README.md) | [Recorded runs](experiments/exp3_vehicle/data), [video](https://youtu.be/b53gcrjdS7c) |
 
 ### Exp. 1: Factor-Reuse Ablation
 
@@ -232,13 +232,7 @@ python experiments/exp1_factor_reuse_ablation/plot.py
 
 ### Exp. 2: OCP Imitation Learning
 
-This experiment learns OCP parameters from demonstrations on three tasks.
-
-**Timing correction for [issue #1](https://github.com/opt-man/RapidDOC/issues/1).** The closed-loop acados v0.5.1 baseline now computes parameter and initial-state gradients with one adjoint per MPC step. RapidDOC and CasADi also use one seed. The [validation and reproduction notes](experiments/exp2_ocp_imitation/SINGLE_ADJOINT.md) separate the original training curves from the new matched-policy timing replay.
-
-![Closed-loop MPC timing at five common policies](experiments/exp2_ocp_imitation/figures/closed_loop_timing.png)
-
-Prepare the imitation native library and check backend availability:
+This experiment learns OCP parameters from demonstrations on three tasks. Prepare the imitation native library and check backend availability:
 
 ```bash
 python experiments/exp2_ocp_imitation/imitation_learning.py check-backends --methods Ours
@@ -258,12 +252,11 @@ python experiments/exp2_ocp_imitation/imitation_learning.py closed-loop --method
 
 The `--quick` settings shorten the run for setup checks. For the full paper protocol, dependency instrumentation and external baselines, follow [EXPERIMENT.md](experiments/exp2_ocp_imitation/EXPERIMENT.md).
 
-Redraw the learning curves and revised timing plots from stored data.
+Redraw the archived open- and closed-loop results:
 
 ```bash
 python experiments/exp2_ocp_imitation/imitation_learning.py plot
 python experiments/exp2_ocp_imitation/imitation_learning.py plot-closed-loop
-python experiments/exp2_ocp_imitation/report_replay.py
 ```
 
 ![Open-loop imitation learning from the paper](assets/figures/fig3_open_loop_imitation_learning.png)
@@ -272,7 +265,7 @@ python experiments/exp2_ocp_imitation/report_replay.py
 
 ### Exp. 3: Vehicle Learning and Deployment
 
-The revised vehicle adjoint was checked in simulation. The earlier onboard timings used five extra state directions and are excluded from the revised speed comparison. The vehicle experiment includes native closed-loop training and a matching ROS1 controller. The recorded data include learning histories and physical vehicle runs. Training and deployment target Linux; use the [vehicle README](experiments/exp3_vehicle/README.md) for build commands, model identity, controller topics and parameter files.
+The vehicle experiment includes native closed-loop training and a matching ROS1 controller. The recorded data include learning histories and physical vehicle runs. Training and deployment target Linux; use the [vehicle README](experiments/exp3_vehicle/README.md) for build commands, model identity, controller topics and parameter files.
 
 Reproduce the learning plot without vehicle hardware:
 
