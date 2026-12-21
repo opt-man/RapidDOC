@@ -5,18 +5,19 @@
 `results/closed_loop/` contain the final seed-2 histories, checkpoints and policy
 outputs. `figures/` contains the exact final Fig. 3 and Fig. 4 exports.
 
-From this directory, redraw the archived results with:
+The original training histories remain available. Use the [single-adjoint protocol](SINGLE_ADJOINT.md) for the revised speed comparison. The corrected timings use a separate matched-policy replay. Redraw the figures from this directory.
 
 ```text
 python imitation_learning.py plot
 python imitation_learning.py plot-closed-loop
+python report_replay.py
 ```
 
-Both commands write to `regenerated/`; `--figure-dir` selects another destination.
+These commands write to `regenerated/`; `--figure-dir` selects another destination.
 For a different result tree, supply `--output-dir`. Plotting never rewrites the
 archived summaries or histories.
 
-After configuring the external runtimes below, the complete paper commands are:
+After configuring the external runtimes below, run full training with the revised gradient code.
 
 ```text
 python imitation_learning.py run
@@ -29,7 +30,7 @@ open-loop epochs at learning rate 0.002; and 500 closed-loop epochs, 50 rollout
 steps, at learning rate 0.005. New runs write to `rerun_open_loop/` and
 `rerun_closed_loop/`. The frozen directories reject overwrite destinations.
 
-The final native timings require the custom `solve-kernels-v4` instrumentation.
+The RapidDOC, SafePDP and IPOPT adapters still require their original diagnostic hooks. The reported times use the common wall clock.
 Plain upstream wheels or libraries do not supply those hooks. No native
 libraries, install trees, compiler packages or generated solver caches are
 bundled here. Configure:
@@ -40,14 +41,13 @@ bundled here. Configure:
 | `IMITATION_IPOPT_V4_ROOT` | Instrumented CasADi/IPOPT install containing `build_manifest.json` and `bin/`. |
 | `IMITATION_IPOPT_SOURCE_ROOT` | Source/build-input root whose relative files match that manifest's `source_sha256` entries. All source, binary and numerical-dependency hashes remain mandatory. |
 | `IMITATION_SAFEPDP_ROOT` | External Safe-PDP checkout with `patches/safepdp_imitation.patch` applied. |
-| `IMITATION_ACADOS_ROOT` | Instrumented acados install; `--acados-root` also works. |
+| `IMITATION_ACADOS_ROOT` | acados v0.5.1 install; `--acados-root` also works. |
 | `IMITATION_ACADOS_TEMPLATE_DIR` | Matching directory containing the `acados_template` Python package. |
 
 `--acados-cache-dir` selects an external solver-build cache; use a path without
 spaces. IPOPT's supplied native timing integration currently targets Windows
 x64 with CasADi 3.8.0 and IPOPT 3.14.19. The paper acados build used 0.5.1,
-GENERIC BLASFEO/HPIPM and OpenMP disabled. Library loading verifies the actual
-timing hooks; it does not substitute wall time if instrumentation is absent.
+GENERIC BLASFEO/HPIPM and OpenMP disabled. The acados adapter uses the standard v0.5.1 sensitivity API. The historical acados timer patch is unnecessary for replay. Use separate processes when different backends load incompatible BLASFEO libraries.
 
 The SafePDP patch applies to upstream commit
 `de13f09c1fafe19e8d3aaf35615993efc8838814` from

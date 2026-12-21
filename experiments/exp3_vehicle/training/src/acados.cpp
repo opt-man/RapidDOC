@@ -4,6 +4,7 @@ extern "C" {
 #include "acados_solver_f8_forward.h"
 #include "acados_solver_f8_sensitivity.h"
 #include "acados_c/ocp_nlp_interface.h"
+#include "acados/ocp_nlp/ocp_nlp_sqp.h"
 }
 namespace f8 {
 struct Acados final:Backend {
@@ -77,18 +78,34 @@ struct Acados final:Backend {
         // Keep this required work inside the native backward timer.
         ocp_nlp_eval_params_jac(s->nlp_solver,s->nlp_in,s->nlp_out);
         ocp_nlp_eval_solution_sens_adj_p(s->nlp_solver,s->nlp_in,s->sens_out,"p_global",0,gradient);
-        // Native initial-state sensitivities sharing the exact factorization.
-        // Include the five extra solves in backward timings. No finite differences.
-        Vec gx(5,0.);char field[]="ex";
+        // acados 0.5.1 SQP stores the adjoint QP output in this workspace.
+        // Read it immediately, before any later call can reuse the scratch buffer.
+        auto* work=static_cast<ocp_nlp_sqp_workspace*>(s->nlp_solver->work);
+        const auto* qp=work->nlp_work->tmp_qp_out;
+        const int offset=F8_SENSITIVITY_NBU;
+        const int ni=s->nlp_dims->ni[0];
+        require(ni==offset+5 && F8_SENSITIVITY_NBX0==5,"unexpected initial bounds");
+        Vec gx(5);
+        for(int j=0;j<5;++j){
+            const int i=offset+j;
+            gx[j]=BLASFEO_DVECEL(qp->lam, i)-BLASFEO_DVECEL(qp->lam, ni+i);
+        }
+#ifdef F8_VALIDATE_JOINT
+        // Optional cross-check only. Never enable this in timing runs.
+        Vec reference(5,0.);char field[]="ex";
         for(int j=0;j<5;++j){
             ocp_nlp_eval_param_sens(s->nlp_solver,field,0,j,s->sens_out);
             for(int k=0;k<=F8_N;++k){
                 Vec dx=get(s->nlp_config,s->nlp_dims,s->sens_out,k,"x");
-                for(int i=0;i<5;++i)gx[j]+=seed[7*k+i]*dx[i];
+                for(int i=0;i<5;++i)reference[j]+=seed[7*k+i]*dx[i];
                 if(k<F8_N){Vec du=get(s->nlp_config,s->nlp_dims,s->sens_out,k,"u");
-                    for(int i=0;i<2;++i)gx[j]+=seed[7*k+5+i]*du[i];}
+                    for(int i=0;i<2;++i)reference[j]+=seed[7*k+5+i]*du[i];}
             }
         }
+        for(int j=0;j<5;++j)
+            require(std::abs(reference[j]-gx[j])<=1e-9*(1.+std::abs(reference[j])),
+                    "state VJP mismatch: "+std::to_string(reference[j])+" vs "+std::to_string(gx[j]));
+#endif
         trace["initial_state_gradient"]=gx;
         stats.backward_native_s=seconds(start);
         // setup_qp_matrices_and_factorize mixes assembly and factorization. Keep both
@@ -98,5 +115,5 @@ struct Acados final:Backend {
 };
 std::unique_ptr<Backend> make_backend(const std::string&){return std::make_unique<Acados>();}
 const char* backend_name(){return "acados";}
-const char* backend_details(){return "acados SQP/HPIPM; exact sensitivity; timing=solve-kernels-v3; QP factorization and adjoint solve hooks; missing dependency hooks yield NaN";}
+const char* backend_details(){return "acados 0.5.1 SQP/HPIPM; one joint adjoint; timing=solve-kernels-v3; QP factorization and adjoint solve hooks; missing dependency hooks yield NaN";}
 }

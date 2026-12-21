@@ -40,10 +40,12 @@ Run rollout(const T& theta,int n,const std::filesystem::path& csv={},bool tape=f
   run.rmse+=e2/n;run.maxerror=std::max(run.maxerror,sqrt(e2));run.maxx=std::max(run.maxx,std::abs(x[0]));run.maxy=std::max(run.maxy,std::abs(x[1]));
   double center=phase_arc_center(x[4]),in=0;if(center!=0){in=F8_PATH_B-hypot(x[0]-center,x[1]);run.inward+=in;++arcs;if(in>.01)++inside;}
   if(warm)f8_shift_guess(w.data(),x.data(),guess.data());else f8_initial_guess(x.data(),guess.data());
+  const auto forward_start=Clock::now();
   F8Stats stats;int status=f8_forward(sol.get(),theta.data(),x.data(),guess.data(),w.data(),&stats);require(!status,"forward step="+std::to_string(k)+": "+f8_last_error());
-  run.forward_s+=stats.forward_solve_s;double u[2]={w[5],w[6]};
+  const double forward_wall=std::chrono::duration<double>(Clock::now()-forward_start).count();
+  run.forward_s+=forward_wall;double u[2]={w[5],w[6]};
   if(tape)run.steps.push_back({x,{u[0],u[1]},guess});
-  if(f)f<<k<<','<<k*F8_DT<<','<<x[0]<<','<<x[1]<<','<<x[2]<<','<<x[3]<<','<<x[4]<<','<<ref[0]<<','<<ref[1]<<','<<ref[2]<<','<<ref[3]<<','<<u[0]<<','<<u[1]<<','<<sqrt(e2)<<','<<in<<','<<stats.forward_solve_s<<'\n';
+  if(f)f<<k<<','<<k*F8_DT<<','<<x[0]<<','<<x[1]<<','<<x[2]<<','<<x[3]<<','<<x[4]<<','<<ref[0]<<','<<ref[1]<<','<<ref[2]<<','<<ref[3]<<','<<u[0]<<','<<u[1]<<','<<sqrt(e2)<<','<<in<<','<<forward_wall<<'\n';
   X next;f8_dynamics(x.data(),u,next.data());x=next;warm=true;
  }
  run.rmse=sqrt(run.rmse);if(arcs){run.inward/=arcs;run.inside_fraction=double(inside)/arcs;}return run;
@@ -52,19 +54,20 @@ Run rollout(const T& theta,int n,const std::filesystem::path& csv={},bool tape=f
 // initial state and warm start, then use each backend's implicit derivative
 // with respect to both the weights and the measured initial state.
 T gradient(const T& theta,Run& run,const std::filesystem::path& csv={}){
- std::ofstream timing;if(!csv.empty()){timing.open(csv);timing<<std::setprecision(17)<<"step,recompute_forward_s,backward_solve_s,backward_native_s,backward_iterations,residual\n";}
+ std::ofstream timing;if(!csv.empty()){timing.open(csv);timing<<std::setprecision(17)<<"step,recompute_forward_s,backward_wall_s,backward_native_s,backward_iterations,residual\n";}
  auto sol=solver();T g{};X lambda{};V w(f8_trajectory_size()),seed(w.size());
  for(int k=run.count-1;k>=0;--k){
   const auto& st=run.steps.at(k);F8Stats stats;
+  const auto replay_start=Clock::now();
   require(!f8_forward(sol.get(),theta.data(),st.x.data(),st.guess.data(),w.data(),&stats),"backward recompute: "+std::string(f8_last_error()));
-  const double recompute=stats.forward_solve_s;run.recompute_s+=recompute;
+  const double recompute=std::chrono::duration<double>(Clock::now()-replay_start).count();run.recompute_s+=recompute;
   require(std::abs(w[5]-st.u[0])+std::abs(w[6]-st.u[1])<1e-5,"recomputed MPC differs from original branch");
+  const auto backward_start=Clock::now();
   const double v=st.x[3],yaw=st.x[2],delta=st.u[1];
   std::fill(seed.begin(),seed.end(),0.);
   seed[5]=F8_DT*lambda[3];
   seed[6]=F8_DT*v/(F8_WHEELBASE*cos(delta)*cos(delta))*lambda[2];
-  double dg[4];require(!f8_backward(sol.get(),seed.data(),dg,&stats),"backward step="+std::to_string(k)+": "+f8_last_error());run.backward_s+=stats.backward_solve_s;
-  if(timing.is_open())timing<<k<<','<<recompute<<','<<stats.backward_solve_s<<','<<stats.backward_native_s<<','<<stats.backward_iterations<<','<<stats.final_relative_residual<<'\n';
+  double dg[4];require(!f8_backward(sol.get(),seed.data(),dg,&stats),"backward step="+std::to_string(k)+": "+f8_last_error());
   const double* adj=nullptr;size_t count=0;
   for(int j=0;j<f8_trace_count(sol.get());++j)if(std::string(f8_trace_name(sol.get(),j))=="initial_state_gradient")adj=f8_trace_values(sol.get(),j,&count);
   require(adj && count==5,"missing initial-state sensitivity");
@@ -80,13 +83,16 @@ T gradient(const T& theta,Run& run,const std::filesystem::path& csv={}){
   // Phase is deterministic and independent of theta; its cotangent cannot
   // affect the first four states or controls through the plant dynamics.
   next[4]=0;lambda=next;
+  const double backward_wall=std::chrono::duration<double>(Clock::now()-backward_start).count();
+  run.backward_s+=backward_wall;
+  if(timing.is_open())timing<<k<<','<<recompute<<','<<backward_wall<<','<<stats.backward_native_s<<','<<stats.backward_iterations<<','<<stats.final_relative_residual<<'\n';
  }
  return g;
 }
 void metric(std::ostream& f,int id,const T& t,const Run& r,double seconds,const std::string& status="ok"){
  f<<id;for(double v:t)f<<','<<exp(v);f<<','<<r.loss<<','<<r.rmse<<','<<r.maxerror<<','<<r.inward<<','<<r.inside_fraction<<','<<r.maxx<<','<<r.maxy<<','<<r.forward_s<<','<<r.backward_s<<','<<r.recompute_s<<','<<seconds<<','<<status<<'\n';f.flush();
 }
-void header(std::ostream& f){f<<std::setprecision(17)<<"id,w_position,w_heading,w_speed,w_steering,loss,rmse,max_error,mean_inward,inside_fraction,max_abs_x,max_abs_y,forward_s,backward_s,recompute_forward_s,wall_s,status\n";}
+void header(std::ostream& f){f<<std::setprecision(17)<<"id,w_position,w_heading,w_speed,w_steering,loss,rmse,max_error,mean_inward,inside_fraction,max_abs_x,max_abs_y,forward_wall_s,backward_wall_s,recompute_forward_s,wall_s,status\n";}
 int main(int argc,char** argv){try{
  require(argc>=3,"Usage: reference_learning search|train|check|eval NEW_OUT [w_position w_heading w_speed w_steering] [epochs] [learning_rate]");
  std::string mode=argv[1];std::filesystem::path out=argv[2];require(!std::filesystem::exists(out),"output already exists");std::filesystem::create_directories(out);

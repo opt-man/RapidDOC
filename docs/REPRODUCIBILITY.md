@@ -14,7 +14,7 @@ For all frozen cases, use `--instances 32` and omit `--problems`. This executes 
 
 ## Experiment 2 — open- and closed-loop learning
 
-Read `experiments/exp2_ocp_imitation/EXPERIMENT.md` before running. It lists the exact external runtime manifests, patches, timing hooks and defaults. Select only installed backends; `Ours` is the historical CLI identifier for RapidDOC.
+Use [matched-policy replay](../experiments/exp2_ocp_imitation/SINGLE_ADJOINT.md) for Fig. 3 timing and Table I. Historical training times use the earlier protocol. Read `experiments/exp2_ocp_imitation/EXPERIMENT.md` before running. It lists the exact external runtime manifests, patches, timing hooks and defaults. Select only installed backends; `Ours` is the historical CLI identifier for RapidDOC.
 
 ```bash
 python experiments/exp2_ocp_imitation/imitation_learning.py check-backends --methods Ours

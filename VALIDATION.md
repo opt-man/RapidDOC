@@ -1,4 +1,10 @@
-# Release preparation checks
+# Validation
+
+## Single-adjoint revision
+
+The [timing correction](experiments/exp2_ocp_imitation/SINGLE_ADJOINT.md) records the paired acados v0.5.1 gradient checks, the three-pass desktop replay and separate RapidDOC residual checks. The revised open- and closed-loop training drivers completed one Adam update on all three tasks for RapidDOC and acados. Simulation checked the vehicle derivative with and without explicit state columns. The earlier full training histories and physical measurements remain archived.
+
+## Original release preparation checks
 
 Executed locally on 2026-10-30, Windows x64, Python 3.13.12, MSVC 2022. CI is configured separately for Ubuntu / Python 3.11; a hosted CI run has not yet occurred.
 

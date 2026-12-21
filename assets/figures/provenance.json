@@ -14,8 +14,8 @@
     },
     "fig3_open_loop_imitation_learning.png": {
       "source_figure": "fig3_open_loop_imitation_learning.pdf",
-      "source_pdf_sha256": "06ad3d8d2f7d71407ed072703174fb2ba6fee7e4227162e72e3525b26b26e804",
-      "png_sha256": "d09e5b307a74d3e2888a5f84f5d0795784b647688e6c8dbe1aa61f3614a735ed"
+      "source_pdf_sha256": "7bc49e8e040542c3558e97a02832237318e90f1499ccdc0ba80ada12d73562b8",
+      "png_sha256": "96101a158fbabde423377f90d5478939bd72e0f6595b5afd72f311dba0dac911"
     },
     "fig4_closed_loop_imitation_learning.png": {
       "source_figure": "fig4_closed_loop_imitation_learning.pdf",

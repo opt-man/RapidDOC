@@ -475,6 +475,7 @@ int backward_impl(void* ptr,const double* rhs,double tolerance,int requested_max
         stats->sensitivity_linearization_seconds=0.0;
         if(code) throw std::runtime_error(frs_last_error());
         const auto certificate_start=std::chrono::steady_clock::now();
+        const double internal_residual=stats->relative_residual;
         stats->relative_residual=target_relative_residual(s,rhs,output);
         const double certificate_seconds=seconds(certificate_start);
         stats->residual_seconds+=certificate_seconds;
@@ -483,7 +484,9 @@ int backward_impl(void* ptr,const double* rhs,double tolerance,int requested_max
             message << std::scientific << std::setprecision(10)
                     << "independent target adjoint residual exceeds the requested tolerance; "
                     << "relative_residual=" << stats->relative_residual
-                    << ", tolerance=" << tolerance;
+                    << ", tolerance=" << tolerance
+                    << ", iterations=" << stats->mean_iterations
+                    << ", solver_residual=" << internal_residual;
             throw std::runtime_error(message.str());
         }
         std::fill_n(gradient,p.d,0.0);

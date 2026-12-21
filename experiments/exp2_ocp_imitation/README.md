@@ -1,5 +1,7 @@
 # Experiment 2: OCP imitation learning
 
+See the [single-adjoint correction](SINGLE_ADJOINT.md) for the acados v0.5.1 validation, matched timing replay and revised Table I. The historical training logs use a different clock.
+
 This experiment learns OCP parameters from open- and closed-loop demonstrations on cartpole, quadrotor and robot-arm problems.
 
 The complete installation requirements, run commands, paper defaults, instrumented baselines and timing policy are in [EXPERIMENT.md](EXPERIMENT.md).

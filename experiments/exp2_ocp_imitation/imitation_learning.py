@@ -52,10 +52,9 @@ METHOD_DISPLAY = {"Ours": "RapidDOC"}
 
 def method_display_name(method: str) -> str:
     return METHOD_DISPLAY.get(method, method)
-# Report only each backend's numerical solver invocation.  Per-sample graph or
-# auxiliary-system construction, cache preparation, independent certification,
-# and gradient contraction remain diagnostics and are excluded from the bars.
-TIMING_PROTOCOL = "solver-call-only-v1"
+# Historical solver-only clocks are not comparable to the wall-time protocol.
+LEGACY_PROTOCOL = "solver-call-only-v1"
+TIMING_PROTOCOL = "wall-single-adjoint-v2"
 NATIVE_TIMING_PROTOCOL = "solve-kernels-v4"
 FROZEN_FAR_MODEL = (
     "nonlinear-imitation-v4-native-constraints",
@@ -140,7 +139,7 @@ def _trim_history(path, start_epoch, fieldnames):
 
 def _checkpoint_identity(ev, method, seed, args, mode):
     identity = {
-        "checkpoint_version": CHECKPOINT_VERSION,
+        "checkpoint_version": CHECKPOINT_VERSION, "timing_protocol": TIMING_PROTOCOL,
         "mode": mode,
         "problem": ev.model.name,
         "method": method,
@@ -182,6 +181,7 @@ def _handle_legacy_resume(folder, output, checkpoint, final_epoch):
     except (OSError, ValueError, TypeError):
         legacy = {}
     if (legacy.get("status") == "ok"
+            and legacy.get("runtime_details", {}).get("reported_timing_protocol") == TIMING_PROTOCOL
             and int(legacy.get("last_epoch", -1)) >= final_epoch):
         legacy["skipped_completed"] = True
         legacy["legacy_without_checkpoint"] = True
@@ -396,6 +396,8 @@ class Ours:
                 stats.relative_residual)
 
     def close(self):
+        for step in getattr(self, "extra_steps", ()):
+            step.close()
         if self.handle:
             self.lib.il_destroy(self.handle)
             self.handle = None
@@ -625,6 +627,17 @@ def make_adapter(method, ev, args):
     if method == "acados":
         from baselines.imitation_acados import Acados
         return Acados(ev, args)
+    if method == "Ours" and args.command == "closed-loop":
+        # Each native handle owns its last factorization. Build the tape once.
+        first = Ours(ev, args)
+        first.extra_steps = []
+        try:
+            for _ in range(args.closed_loop_steps-1):
+                first.extra_steps.append(Ours(ev, args))
+        except BaseException:
+            first.close()
+            raise
+        return first
     return {"Ours": Ours, "SafePDP": SafePDP, "sIPOPT": SIPOPT}[method](ev, args)
 
 
@@ -646,43 +659,26 @@ def closed_loop_derivatives(ev, adapter, theta, X, U, rhs, state_jacobian):
     model = ev.model
     target = cache = linear = contraction = 0.0
     iterations, residual = 0.0, float("nan")
-    if callable(getattr(adapter, "gradient", None)):
+    if isinstance(adapter, SafePDP):
         gradient, target, linear, contraction = adapter.gradient(rhs, state_jacobian)
         control_jacobian = adapter.control_parameter_jacobian
     else:
         primal_size = ev.N*(model.nx+model.nu)+model.nx
-        if isinstance(adapter, Ours):
-            adjoints, parameter_gradients, residuals = [], [], []
-            for direction in range(1+model.nu):
-                seed = rhs if direction == 0 else np.zeros_like(rhs)
-                if direction:
-                    seed[model.nx+direction-1] = 1.0
-                adjoint, grad, count, prep, solve, build, error = adapter.adjoint(None, seed)
-                adjoints.append(adjoint)
-                parameter_gradients.append(grad)
-                iterations += count
-                cache += prep
-                linear += solve
-                target += build
-                residuals.append(error)
-            residual = max(residuals)
-            adjoints, parameter_gradients = np.asarray(adjoints), np.asarray(parameter_gradients)
-        else:
-            if not adapter.closed_loop:
-                raise RuntimeError("closed-loop sIPOPT requires controller sensitivity directions")
-            adjoints, iterations, cache, linear = adapter.adjoint(None, rhs)
-            started = time.perf_counter()
-            mixed, mixedT = ev.parameter_derivatives(X, U, theta)
-            target = time.perf_counter()-started
-            started = time.perf_counter()
-            parameter_gradients = []
-            for adjoint in adjoints:
-                ax, au = unpack(adjoint[:primal_size], model, ev.N)
-                directions = np.concatenate((ax[:-1], au), axis=1)
-                parameter_gradients.append(
-                    -np.einsum("ki,kid->d", directions, mixed)-ax[-1]@mixedT)
-            parameter_gradients = np.asarray(parameter_gradients)
-            contraction += time.perf_counter()-started
+        if not adapter.closed_loop:
+            raise RuntimeError("closed-loop sIPOPT requires controller sensitivity directions")
+        adjoints, iterations, cache, linear = adapter.adjoint(None, rhs)
+        started = time.perf_counter()
+        mixed, mixedT = ev.parameter_derivatives(X, U, theta)
+        target = time.perf_counter()-started
+        started = time.perf_counter()
+        parameter_gradients = []
+        for adjoint in adjoints:
+            ax, au = unpack(adjoint[:primal_size], model, ev.N)
+            directions = np.concatenate((ax[:-1], au), axis=1)
+            parameter_gradients.append(
+                -np.einsum("ki,kid->d", directions, mixed)-ax[-1]@mixedT)
+        parameter_gradients = np.asarray(parameter_gradients)
+        contraction += time.perf_counter()-started
         started = time.perf_counter()
         # The initial equation is X[0]-state=0; its adjoint block is dL/dstate.
         state_gradients = adjoints[:, primal_size:primal_size+model.nx]
@@ -698,11 +694,9 @@ def evaluate(ev, adapter, theta, initial, guess, demoX, demoU, args,
         adapter.set_demo(packed_demo if packed_demo is not None else pack(demoX, demoU))
     forward_started = time.perf_counter()
     w = adapter.forward(theta, initial, guess)
-    forward_wall = time.perf_counter()-forward_started
-    forward = float(getattr(adapter, "forward_native_seconds", forward_wall))
-    if not np.isfinite(forward) or forward <= 0 or forward > forward_wall*1.05+1e-6:
-        raise RuntimeError("invalid native forward-solver timing")
     X, U = unpack(w, ev.model, ev.N)
+    loss, rhs = imitation_seed(X, U, demoX, demoU, ev.model)
+    forward = time.perf_counter()-forward_started
     margin = ev.margin(X, U, theta)
     backward_default = 0.0 if gradient else float("nan")
     metrics = dict(forward_ms=1e3*forward, backward_ms=backward_default,
@@ -712,10 +706,7 @@ def evaluate(ev, adapter, theta, initial, guess, demoX, demoU, args,
                    mean_iterations=0.0, max_relative_residual=0.0, min_margin=margin)
     grad = np.zeros(ev.model.d)
     if gradient:
-        # The outer wall clock is retained only to validate the narrower native
-        # solver-call measurement reported below.
         backward_started = time.perf_counter()
-        loss, rhs = imitation_seed(X, U, demoX, demoU, ev.model)
         contraction = target_seconds = cache = linear = 0.0
         if state_jacobian is not None:
             (grad, control_jacobian, target_seconds, cache, linear, contraction,
@@ -744,16 +735,11 @@ def evaluate(ev, adapter, theta, initial, guess, demoX, demoU, args,
             raise RuntimeError(f"target adjoint residual {residual:.3e} exceeds {args.tolerance:.3e}")
         if not np.all(np.isfinite(grad)):
             raise RuntimeError("nonfinite loss gradient")
-        backward_wall = time.perf_counter()-backward_started
-        backward = float(getattr(adapter, "backward_native_seconds", linear))
-        if not np.isfinite(backward) or backward <= 0 or backward > backward_wall*1.05+1e-6:
-            raise RuntimeError("invalid native backward-solver timing")
+        backward = time.perf_counter()-backward_started
         metrics.update(target_ms=1e3*target_seconds, contraction_ms=1e3*contraction,
                          backward_ms=1e3*backward,
                         cache_ms=1e3*cache, linear_ms=1e3*linear,
                        mean_iterations=iterations, max_relative_residual=float(residual))
-    else:
-        loss, _ = imitation_seed(X, U, demoX, demoU, ev.model)
     metrics["total_ms"] = metrics["forward_ms"]+metrics["backward_ms"]
     return loss, grad, w, metrics
 
@@ -1024,9 +1010,78 @@ def closed_loop_reference(ev, data, args):
     return result
 
 
+def reverse_rollout(ev, reference, adapter, theta, args, epoch):
+    """Tape one forward pass, then apply one joint VJP per MPC step."""
+    m, steps = ev.model, args.closed_loop_steps
+    state = np.asarray(reference["initial"], dtype=float).copy()
+    guess = ev.guess(state)
+    states, controls, losses, records, tape, metric = [state], [], [], [], [], []
+    rapid = isinstance(adapter, Ours)
+    for k in range(steps):
+        start = time.perf_counter()
+        solver = adapter.extra_steps[k-1] if rapid and k else adapter
+        w = solver.forward(theta, state, guess)
+        X, U = unpack(w, m, ev.N)
+        value, rhs = imitation_seed(X, U, reference["X"][k], reference["U"][k], m)
+        if rapid:
+            checkpoint = solver
+        elif hasattr(adapter, "adjoint_vjp"):
+            checkpoint = adapter.checkpoint
+        else:
+            checkpoint = adapter._reverse_base
+        tape.append((checkpoint, rhs))
+        forward = time.perf_counter()-start
+        records.append(dict(forward_ms=1e3*forward, min_margin=ev.margin(X, U, theta)))
+        losses.append(value)
+        controls.append(U[0].copy())
+        metric.append(closed_loop_metric(m.name, state, U))
+        state = ev.value("f", state, U[0], theta).ravel()
+        states.append(state)
+        guess = shifted_guess(w, ev, state)
+
+    lam, grad = np.zeros(m.nx), np.zeros(m.d)
+    n = ev.N*(m.nx+m.nu)+m.nx
+    for k in reversed(range(steps)):
+        start = time.perf_counter()
+        state, control = states[k], controls[k]
+        checkpoint, rhs = tape[k]
+        J = ev.value("jac", state, control, theta)
+        D = np.asarray(ev.plant_parameter_jacobian(state, control, ev.parameters(theta)))
+        # Accumulate the sum first. Applying the mean at the end avoids
+        # pushing small seeds below the linear solver's numerical thresholds.
+        seed = rhs.copy()
+        seed[m.nx:m.nx+m.nu] += J[:, m.nx:].T @ lam
+        target = cache = linear = contraction = residual = np.nan
+        count = 0
+        if rapid:
+            adj, gt, count, cache, linear, target, residual = checkpoint.adjoint(None, seed)
+            if not np.isfinite(residual) or residual > args.tolerance:
+                raise RuntimeError(f"epoch={epoch}, step={k}, residual={residual}")
+            gx = adj[n:n+m.nx]
+        elif hasattr(adapter, "adjoint_vjp"):
+            gt, gx = adapter.adjoint_vjp(checkpoint, seed)
+        else:
+            adapter._reverse_base = checkpoint
+            gt, target, linear, contraction = adapter.gradient(seed)
+            gx = adapter.native_parameter_gradients[0, m.d+1:]
+        grad += gt + D.T @ lam
+        lam = gx + J[:, :m.nx].T @ lam
+        if not (np.isfinite(grad).all() and np.isfinite(lam).all()):
+            raise RuntimeError(f"nonfinite closed-loop gradient at step {k}")
+        ms = 1e3*(time.perf_counter()-start)
+        records[k].update(backward_ms=ms, total_ms=records[k]["forward_ms"]+ms,
+                          target_ms=1e3*target, cache_ms=1e3*cache, linear_ms=1e3*linear,
+                          contraction_ms=1e3*contraction, mean_iterations=count,
+                          max_relative_residual=residual)
+    return dict(loss=float(np.mean(losses)), gradient=grad/steps, states=np.asarray(states),
+                controls=np.asarray(controls), metric=np.asarray(metric), records=records)
+
+
 def closed_loop_rollout(ev, reference, adapter, theta, args, gradient,
                         packed_reference=None, epoch=None):
     """Differentiate the mean prediction loss through the complete MPC rollout."""
+    if gradient and not isinstance(adapter, (SafePDP, SIPOPT)):
+        return reverse_rollout(ev, reference, adapter, theta, args, epoch)
     state = np.asarray(reference["initial"], dtype=float).copy()
     guess = ev.guess(state)
     states, controls, metric = [state.copy()], [], []
@@ -1053,6 +1108,7 @@ def closed_loop_rollout(ev, reference, adapter, theta, args, gradient,
         metric.append(closed_loop_metric(ev.model.name, state, U))
         next_state = ev.value("f", state, U[0], theta).ravel()
         if gradient:
+            chain_start = time.perf_counter()
             plant_jacobian = ev.value("jac", state, U[0], theta)
             explicit_parameters = np.asarray(ev.plant_parameter_jacobian(
                 state, U[0], ev.parameters(theta)), dtype=float)
@@ -1060,6 +1116,9 @@ def closed_loop_rollout(ev, reference, adapter, theta, args, gradient,
                 plant_jacobian[:, :ev.model.nx] @ state_jacobian
                 + plant_jacobian[:, ev.model.nx:] @ record["control_parameter_jacobian"]
                 + explicit_parameters)
+            chain_ms = 1e3*(time.perf_counter()-chain_start)
+            record["backward_ms"] += chain_ms
+            record["total_ms"] += chain_ms
             if not np.all(np.isfinite(state_jacobian)):
                 raise RuntimeError(f"epoch={epoch}, rollout_step={step}: nonfinite rollout sensitivity")
         guess = shifted_guess(w, ev, next_state)
@@ -1269,6 +1328,9 @@ def plot(args):
     )
     loss_axes, timing_axes = axes[0], axes[1]
     summaries = []
+    replay_dir = getattr(args, "replay_dir", None)
+    if replay_dir is None and args.output_dir == ROOT/"results"/"open_loop":
+        replay_dir = ROOT/"results"/"single_adjoint"
     timing_data = {}
     timing_label_groups = []
     for col, problem in enumerate(args.problems):
@@ -1286,7 +1348,7 @@ def plot(args):
                 with (folder/"history.csv").open(encoding="utf-8") as stream:
                     rows = list(csv.DictReader(stream))
                 if rows:
-                    if any(row.get("timing_protocol") != TIMING_PROTOCOL for row in rows):
+                    if any(row.get("timing_protocol") != (LEGACY_PROTOCOL if replay_dir else TIMING_PROTOCOL) for row in rows):
                         raise RuntimeError(
                             f"Old/mixed timing in {folder}; rerun the selected methods "
                             "in a new results directory before plotting solve times")
@@ -1309,6 +1371,10 @@ def plot(args):
                 ])
                 for key in ("forward_ms", "backward_ms")
             }
+            if replay_dir:
+                from report_replay import observations, times
+                timing_data[(problem, method)] = times(
+                    observations(replay_dir, "open_loop", problem, method))
             # Aggregate only the common observed prefix. Do not carry a failed
             # curve forward or silently treat its disappearance as convergence.
             length = min(map(len, runs))
@@ -1380,7 +1446,7 @@ def plot(args):
         timing_axis.margins(x=0.12, y=0.30)
         timing_axis.set_ylim(bottom=0)
         timing_axis.set_xticks(locations, ("Fwd", "Bwd"))
-        timing_axis.set_ylabel("Time (ms)")
+        timing_axis.set_ylabel("Replay (ms)" if replay_dir else "Time (ms)")
         timing_axis.set_facecolor("white")
         timing_axis.grid(True, axis="y", color="#E3E3E3", linewidth=0.65)
         timing_axis.set_axisbelow(True)
@@ -1591,7 +1657,7 @@ def main():
                         help="The four paper methods; native methods require external instrumented runtimes")
     parser.add_argument("--casadi-active-tolerance", type=float, default=1e-6,
                         help="CasADi native reverse inactive-multiplier slack threshold")
-    parser.add_argument("--acados-root", type=Path, help="Private instrumented acados install prefix")
+    parser.add_argument("--acados-root", type=Path, help="Standard acados install prefix")
     parser.add_argument("--acados-template-dir", type=Path, help="Matching acados_template source directory")
     parser.add_argument("--acados-cache-dir", type=Path, help="Generated acados solver cache; prefer a path without spaces")
     parser.add_argument("--N", type=int, default=40)
@@ -1614,6 +1680,7 @@ def main():
     parser.add_argument("--print-every", type=int, default=20)
     parser.add_argument("--dataset-dir", type=Path)
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--replay-dir", type=Path, help="Matched timing passes for archived open-loop curves")
     parser.add_argument("--figure-dir", type=Path,
                         help="Plot and regenerated summary destination; defaults to regenerated/")
     parser.add_argument("--regenerate", action="store_true")
@@ -1701,26 +1768,20 @@ def main():
                         dataset_sha256={name:digest(args.dataset_dir/(name+".npz")) for name in args.problems},
                         source_sha256=source_hashes(args.methods))
         manifest.update(
-            closed_loop_gradient="mean trajectory loss differentiated through all MPC state transitions; full-rollout-v1",
+            closed_loop_gradient="mean trajectory loss differentiated through all MPC state transitions; joint reverse for Ours, acados and CasADi",
             closed_loop_warm_start="shifted solution from the previous MPC step",
             safepdp="COCsys.ocSolver, getAuxSys, EQCLQR; rank and constrained-policy algebra fixes",
             sipopt="official native Ipopt and sIPOPT; external certification excluded from training timing",
             casadi_baseline="native nlpsol(ipopt).reverse(1) graph with equivalent QR node rebound for timing; explicit state/control/obstacle inequalities",
             casadi_linear_timer="stock-linsol-record-time: t_wall_nfact + t_wall_solve; one graph solve per reverse seed; numeric kernel boundaries match v3 hooks, clock implementation differs",
-            acados_baseline="SQP/HPIPM forward and exact unregularized sensitivity solve; iterate transfer excluded and sensitivity factorization counted in backward_ms",
+            acados_baseline="SQP/HPIPM forward and exact unregularized sensitivity solve; iterate transfer included and sensitivity factorization counted in backward_ms",
             acados_forward_configuration="EXACT Hessian, MIRROR regularization, FIXED_STEP; PARTIAL_CONDENSING_HPIPM cond_N=N; unit stage cost scaling",
-            acados_private_build="MSVC x64; BLASFEO/HPIPM GENERIC; OpenMP OFF; external runtime build_manifest.json records the actual build",
-            safepdp_forward_timer="CasADi nlpsol t_wall_total; excludes per-call NLP construction and nlpsol creation",
-            timing_platform=sys.platform,
-            timing_protocol=TIMING_PROTOCOL,
-            timing_revision="solver-call-only-20260914",
-            timing_reference="backend-internal nominal and sensitivity solver invocations",
-            timing_forward="native nominal-solver invocation only; CasADi-based methods use nlpsol t_wall_total",
-            timing_backward="native adjoint or sensitivity-solver invocation only",
-            timing_total="forward_ms + backward_ms; same paired calls",
-            timing_excludes="problem/graph construction, nlpsol creation, target and cache preparation, independent residual certification, gradient contraction, optimizer update, validation, teacher generation, disk IO, and plotting",
-            safepdp_backward_timer="EQCLQR.eqctlqrSolver wall time; getAuxSys, configuration, and contraction excluded",
-            numerical_kernel_diagnostics="target_ms, cache_ms, linear_ms, and contraction_ms remain diagnostic subcomponents; reported backward_ms uses the complete internal solver invocation",
+            timing_platform=sys.platform, timing_protocol=TIMING_PROTOCOL,
+            timing_forward="adapter forward, checkpoint, unpack and loss seed",
+            timing_backward="wall time including restore, factorization, sensitivities and chain rule",
+            timing_total="forward_ms + backward_ms",
+            timing_excludes="one-time construction, margin diagnostics, plant simulation, guess shift, optimizer, validation and IO",
+            numerical_kernel_diagnostics="target_ms, cache_ms, linear_ms, and contraction_ms remain diagnostic subcomponents; backward_ms measures the full adapter path",
         )
         manifest_name = "closed_loop_manifest.json" if args.command == "closed-loop" else "manifest.json"
         if args.reuse_frozen_far:

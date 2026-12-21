@@ -41,7 +41,7 @@ cmake -S experiments/exp2_ocp_imitation/native -B build/imitation -DCMAKE_BUILD_
 cmake --build build/imitation --config Release --parallel
 ```
 
-Set `IMITATION_NATIVE_DLL` to the resulting `imitation_native` library. The retained experiment defaults target a Windows DLL, so non-Windows users should set the path explicitly. Instrumented CasADi/IPOPT, acados and Safe-PDP are configured separately as described in `experiments/exp2_ocp_imitation/EXPERIMENT.md`. Full paper timing reproduction requires the original numerical-kernel hooks and a manifest matching the actual build; ordinary package wheels do not provide these hooks.
+Set `IMITATION_NATIVE_DLL` to the resulting `imitation_native` library. The retained experiment defaults target a Windows DLL, so non-Windows users should set the path explicitly. Instrumented CasADi/IPOPT, standard acados v0.5.1 and patched Safe-PDP are configured separately as described in `experiments/exp2_ocp_imitation/EXPERIMENT.md`. Use the [replay guide](../experiments/exp2_ocp_imitation/SINGLE_ADJOINT.md) for the revised timings. The acados adapter does not require custom timing hooks.
 
 ## Vehicle
 

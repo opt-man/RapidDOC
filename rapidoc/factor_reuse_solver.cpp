@@ -1,5 +1,6 @@
 #include "factor_reuse_solver.h"
 #include <cstdlib>
+#include <cstring>
 
 #include "fatrop/linear_algebra/vector.hpp"
 #include "fatrop/ocp/aug_system_solver.hpp"
@@ -354,6 +355,9 @@ public:
         blasfeo_malloc_align(&storage_, bytes);
         if (storage_ == nullptr)
             throw std::bad_alloc();
+        // The packed buffer includes padding. Some kernels read the output
+        // even with beta=0, so stale NaNs can contaminate the residual.
+        std::memset(storage_, 0, bytes);
         blasfeo_create_dmat(allocated_rows, allocated_columns, &matrix_,
                             storage_);
     }
@@ -1556,8 +1560,11 @@ public:
             residual_squared += block_squared_norm(nx, columns);
         }
 
+        const double rhs_norm = norm(rhs);
+        if (!std::isfinite(residual_squared) || !std::isfinite(rhs_norm))
+            return std::numeric_limits<double>::infinity();
         return std::sqrt(std::max(0.0, residual_squared)) /
-               std::max(norm(rhs), 1e-300);
+               std::max(rhs_norm, 1e-300);
     }
 
 private:
@@ -2423,6 +2430,9 @@ bool explicit_column_residuals(
             (*residual_norms)[column] = residual_norm;
         if (rhs_denominators != nullptr)
             (*rhs_denominators)[column] = denominator;
+        // std::max(0, NaN) would silently accept a failed certificate.
+        if (!std::isfinite(residual_norm) || !std::isfinite(rhs_norm))
+            return false;
         errors[column] = residual_norm / denominator;
         if (active_columns != nullptr && errors[column] > active_tolerance)
             active_columns->push_back(column);
@@ -3847,6 +3857,8 @@ extern "C" int frs_solve(
                 const double rhs_norm = std::sqrt(initial_denominators[column]);
                 const double denominator = rhs_norm > 1e-14 ? rhs_norm : 1.0;
                 const double error = residual_norm / denominator;
+                if (!std::isfinite(error) || !std::isfinite(rhs_norm))
+                    return fail(-2, "nonfinite initial relative residual");
                 initial_norms[column] = residual_norm;
                 initial_denominators[column] = denominator;
                 initial_errors[column] = error;
